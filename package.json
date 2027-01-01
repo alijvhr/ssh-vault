@@ -1,6 +1,6 @@
 {
   "name": "@alijvhr/ssh-vault",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Encrypted SSH profiles and named keys shared by CodeNow and ControlNow, synced two-way through a ControlNow sync server.",
   "private": true,
   "type": "module",

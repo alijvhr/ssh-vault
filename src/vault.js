@@ -2,12 +2,13 @@
    under a non-extractable AES-GCM key and usable without an account; signing in to a ControlNow sync server replays local
    changes there and pulls the other devices' changes. Each app names its own database, so existing data stays where it is. */
 
+import { migrate, detach, edit, combine } from './selective.js';
 import { merge, sort, syncOrigin } from './profile-data.js';
 
 export { merge, sort, syncOrigin, resolveSshKey } from './profile-data.js';
 
 /** Opens the vault kept in the IndexedDB `database`; `channel` names its tab broadcast and lock. */
-export function createVault({ database, channel }) {
+export function createVault({ database, channel, selective = false }) {
     let opened;
     let key;
 
@@ -101,13 +102,14 @@ export function createVault({ database, channel }) {
 
     async function read() {
         const record = await storage('readonly', (store) => store.get('profiles'));
-        if (!record) return { profiles: [], pending: {}, sshKeys: [], pendingKeys: {}, server: '', token: '' };
+        if (!record) return { selective, profiles: [], pending: {}, sshKeys: [], pendingKeys: {}, server: '', token: '' };
         const data = await crypto.subtle.decrypt(
             { name: 'AES-GCM', iv: record.iv },
             await vaultKey(),
             record.data,
         );
-        return { sshKeys: [], pendingKeys: {}, ...JSON.parse(new TextDecoder().decode(data)) };
+        const settings = { sshKeys: [], pendingKeys: {}, ...JSON.parse(new TextDecoder().decode(data)) };
+        return selective ? migrate(settings) : settings;
     }
 
     async function save() {
@@ -151,7 +153,7 @@ export function createVault({ database, channel }) {
                 const supportsKeys = Array.isArray(remote.sshKeys);
                 const pending = Object.keys(settings.pending).length > 0;
                 const pendingKeys = Object.keys(settings.pendingKeys).length > 0;
-                if (!supportsKeys && (pendingKeys || settings.sshKeys.length)) {
+                if (!supportsKeys && (pendingKeys || settings.sshKeys.some((key) => !selective || key.sync))) {
                     changed('Update ControlNow Server to sync SSH keys');
                     return;
                 }
@@ -161,7 +163,11 @@ export function createVault({ database, channel }) {
                 const usedKeys = new Set(profiles.map((profile) => profile.keyId));
                 const keysById = new Map(sshKeys.map((key) => [key.id, key]));
                 for (const candidate of [...(remote.sshKeys ?? []), ...settings.sshKeys]) {
-                    if (usedKeys.has(candidate.id) && !keysById.has(candidate.id)) keysById.set(candidate.id, candidate);
+                    if (selective && candidate.sync === false) continue;
+                    if (usedKeys.has(candidate.id) && !keysById.has(candidate.id)) {
+                        const { sync: ignored, ...key } = candidate;
+                        keysById.set(candidate.id, selective ? key : candidate);
+                    }
                 }
                 const keys = sort([...keysById.values()]);
                 if (pending || pendingKeys) {
@@ -176,14 +182,15 @@ export function createVault({ database, channel }) {
                         throw error;
                     }
                 }
+                const next = selective ? combine(settings, profiles, keys) : { profiles, sshKeys: keys };
                 if (
                     pending || pendingKeys ||
-                    JSON.stringify(settings.profiles) !== JSON.stringify(profiles) ||
-                    JSON.stringify(settings.sshKeys) !== JSON.stringify(keys)
+                    JSON.stringify(settings.profiles) !== JSON.stringify(next.profiles) ||
+                    JSON.stringify(settings.sshKeys) !== JSON.stringify(next.sshKeys)
                 ) {
-                    settings.profiles = profiles;
+                    settings.profiles = next.profiles;
                     settings.pending = {};
-                    settings.sshKeys = keys;
+                    settings.sshKeys = next.sshKeys;
                     settings.pendingKeys = {};
                     await save();
                 }
@@ -240,7 +247,8 @@ export function createVault({ database, channel }) {
             if (collection === 'profiles' && record?.keyId && !settings.sshKeys.some((key) => key.id === record.keyId)) {
                 throw new Error('Select an available SSH key.');
             }
-            settings[queue][id] = record;
+            if (selective) [id, record] = edit(settings, collection, id, current, record);
+            else settings[queue][id] = record;
             settings[collection] = merge(settings[collection], { [id]: record });
             await save();
             syncSession = settings.token
@@ -262,7 +270,8 @@ export function createVault({ database, channel }) {
                 password,
             });
             settings = await read();
-            if (settings.server && settings.server !== server) {
+            if (selective && settings.server && settings.server !== server) detach(settings);
+            else if (settings.server && settings.server !== server) {
                 settings.pending = Object.fromEntries(
                     settings.profiles.map((profile) => [profile.id, profile]),
                 );

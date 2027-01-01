@@ -31,3 +31,7 @@ The sync server accepts requests only from the origins it is configured for (the
 ## Tests
 
 `npm test`
+
+## Selective sync
+
+Pass `selective: true` to `createVault` to keep new profiles and named keys local until a signed-in user saves a profile with `sync: true`. Its referenced key then syncs too. Changing a synced profile to `sync: false` saves a local copy with a fresh ID and leaves the synced record intact. Deleting a synced profile queues its removal from the vault. Switching to a different server keeps existing records local. Without this option the vault continues syncing all records.
